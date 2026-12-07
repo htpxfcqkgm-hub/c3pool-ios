@@ -1,0 +1,106 @@
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep -Ei 'iphoneos|watchos' || true
+
+      - name: Build iOS app (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project C3Pool.xcodeproj \
+            -scheme C3Pool \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee ios-build.log | tail -n 200
+
+      - name: Package iPhone-only IPA
+        run: |
+          APP="build/Build/Products/Release-iphoneos/C3Pool.app"
+          test -d "$APP" || { echo "::error::iOS 构建产物不存在，看上面日志"; ls -R build/Build/Products || true; exit 1; }
+          rm -rf Payload C3Pool-1.2-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          chmod +x Payload/C3Pool.app/C3Pool || true
+          zip -qry C3Pool-1.2-unsigned.ipa Payload
+          ls -lh C3Pool-1.2-unsigned.ipa
+          shasum -a 256 C3Pool-1.2-unsigned.ipa
+
+      - name: Build watchOS app (unsigned)
+        id: watch
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project C3PoolWatch/C3PoolWatch.xcodeproj \
+            -scheme C3PoolWatch \
+            -configuration Release \
+            -sdk watchos \
+            -destination 'generic/platform=watchOS' \
+            -derivedDataPath buildwatch \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee watch-build.log | tail -n 200
+
+      - name: Package IPA with Watch app
+        if: steps.watch.outcome == 'success'
+        run: |
+          APP="build/Build/Products/Release-iphoneos/C3Pool.app"
+          WAPP=$(find buildwatch/Build/Products -maxdepth 2 -name "C3PoolWatch.app" | head -n 1)
+          if [ -z "$WAPP" ]; then
+            echo "::error::watch 产物不存在"
+            find buildwatch/Build/Products -maxdepth 2 || true
+            exit 1
+          fi
+          rm -rf Payload C3Pool-1.2-with-watch.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          mkdir -p Payload/C3Pool.app/Watch
+          cp -R "$WAPP" Payload/C3Pool.app/Watch/
+          chmod +x Payload/C3Pool.app/C3Pool || true
+          zip -qry C3Pool-1.2-with-watch.ipa Payload
+          ls -lh C3Pool-1.2-with-watch.ipa
+          shasum -a 256 C3Pool-1.2-with-watch.ipa
+
+      - name: Upload IPA artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: C3Pool-ipa
+          path: |
+            C3Pool-1.2-unsigned.ipa
+            C3Pool-1.2-with-watch.ipa
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            ios-build.log
+            watch-build.log
+            build/Logs
+          if-no-files-found: ignore
+          retention-days: 7
